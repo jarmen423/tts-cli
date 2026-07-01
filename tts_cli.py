@@ -14,6 +14,7 @@ Backends:
   gemini               — Google Gemini TTS API (single-speaker, 30 prebuilt voices)
   gemini-multi         — Google Gemini TTS API (multi-speaker, up to 2 speakers)
   fish                 — Fish Audio API (s2.1-pro-free, 83 languages; voice_id optional)
+  neutts               — NeuTTS Air (local on-device Q4 GGUF via llama-cpp-python; voice clone from ref + ref_text)
   omnivoice            — Hugging Face OmniVoice demo (/_clone_fn), e.g. k2-fsa/OmniVoice or gubernac/OmniVoice
   voxcpm               — openbmb/VoxCPM-Demo (/generate)
   space                — call any Gradio Space by name + API + JSON args
@@ -1907,6 +1908,141 @@ def cmd_fish(ns: argparse.Namespace) -> None:
 
 
 # ---------------------------------------------------------------------------
+# neutts — NeuTTS Air (local on-device Q4 GGUF)
+# ---------------------------------------------------------------------------
+
+_NEUTTS_DEFAULT_CODEC = "neuphonic/neucodec"
+
+
+def _neutts(
+    text: str,
+    *,
+    ref_audio: str,
+    ref_text: str,
+    backbone: str,
+    codec: str,
+    device: str,
+) -> tuple[bytes, int]:
+    """Synthesize speech locally with NeuTTS Air (Q4 GGUF via llama-cpp-python).
+
+    NeuTTS is a voice-cloning model: it has no default voice and requires a
+    short reference clip together with an exact transcript (the "prompt").
+    The backbone GGUF and the NeuCodec decoder are downloaded from Hugging
+    Face on first run.  Returns raw 16-bit signed-LE PCM mono suitable for
+    ``_gemini_write_wav``.
+
+    Args:
+        text: Text to synthesize.
+        ref_audio: Path to a reference WAV (3-15s, mono, 16-44kHz).
+        ref_text: Verbatim transcript of the reference audio.
+        backbone: HF repo of the GGUF backbone, e.g.
+            ``neuphonic/neutts-air-q4-gguf``.
+        codec: HF repo of the audio codec. Must support ENCODE for reference
+            cloning — use ``neuphonic/neucodec`` (torch). The
+            ``neuphonic/neucodec-onnx-decoder*`` variants are decode-only and
+            will raise at ``encode_reference``.
+        device: ``"cpu"`` or ``"cuda"``/``"mps"``.
+
+    Returns:
+        ``(pcm_bytes, sample_rate)`` — int16 LE mono PCM and its sample rate.
+
+    Raises:
+        SystemExit: If the ``neutts`` package is missing or the system
+            ``espeak-ng`` phonemizer is not installed, with an install hint.
+    """
+    try:
+        from neutts import NeuTTS  # type: ignore
+    except ImportError as exc:
+        raise SystemExit(
+            "NeuTTS is not installed. Install it (GGUF backbone + ONNX codec "
+            "runtimes) with:\n"
+            '  pip install "neutts[all]"\n'
+            "and install the espeak-ng phonemizer on your system "
+            "(brew install espeak / apt install espeak-ng / "
+            "choco install espeak-ng). Original error: " + str(exc)
+        ) from exc
+
+    try:
+        tts = NeuTTS(
+            backbone_repo=backbone,
+            backbone_device=device,
+            codec_repo=codec,
+            codec_device=device,
+        )
+        ref_codes = tts.encode_reference(ref_audio)
+        wav = tts.infer(text, ref_codes, ref_text)
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "espeak" in msg or "phonemizer" in msg:
+            raise SystemExit(
+                "NeuTTS needs the espeak-ng system phonemizer. Install it: "
+                "macOS `brew install espeak`, Linux `sudo apt install espeak-ng`, "
+                "Windows `choco install espeak-ng` (or the .msi from the espeak-ng "
+                "GitHub releases) and make sure it's on your PATH. "
+                "Original error: " + str(exc)
+            ) from exc
+        if "onnxruntime" in msg:
+            raise SystemExit(
+                "The ONNX codec decoder needs onnxruntime. Install it with:\n"
+                '  pip install "neutts[all]"   (or: pip install onnxruntime)'
+            ) from exc
+        raise
+
+    import numpy as np
+
+    pcm = (np.asarray(wav) * 32767).astype("<i2").tobytes()
+    return pcm, int(getattr(tts, "sample_rate", 24000))
+
+
+def cmd_neutts(ns: argparse.Namespace) -> None:
+    """Generate TTS audio locally with NeuTTS Air (voice cloning).
+
+    Loads the GGUF backbone (default ``neuphonic/neutts-air-q4-gguf``) and the
+    ONNX NeuCodec decoder, encodes the reference clip, then synthesises ``text``
+    in that voice.  Requires the ``neutts`` package (``pip install
+    "neutts[llama]"``) and the ``espeak-ng`` system phonemizer.
+
+    Args:
+        ns: Parsed argparse namespace with text, text_file, output, ref,
+            ref_text, backbone, codec, device, and no_gui fields.
+    """
+    text = read_tts_text(ns)
+
+    if ns.generate_tags:
+        text = generate_audio_tags(text, provider=ns.tags_llm_provider)
+        print("--- Enhanced text with audio tags ---")
+        print(text)
+        print("-------------------------------------")
+
+    ref_path = resolve_tts_ref(ns, True, "reference audio for NeuTTS cloning")
+    if not ref_path:
+        raise SystemExit("NeuTTS requires --ref (reference audio for cloning)")
+
+    ref_text = ns.ref_text
+    if not ref_text:
+        raise SystemExit(
+            "NeuTTS requires --ref-text (verbatim transcript of the reference audio)"
+        )
+    # Allow --ref-text to point at a file, matching the upstream example pattern.
+    if ref_text.endswith(".txt") and Path(ref_text).is_file():
+        ref_text = Path(ref_text).read_text(encoding="utf-8").strip()
+
+    pcm, sample_rate = _neutts(
+        text,
+        ref_audio=ref_path,
+        ref_text=ref_text,
+        backbone=ns.backbone,
+        codec=ns.codec,
+        device=ns.device,
+    )
+
+    out = Path(ns.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _gemini_write_wav(str(out), pcm, channels=1, rate=sample_rate, sample_width=2)
+    print(str(out))
+
+
+# ---------------------------------------------------------------------------
 # voice-sample — audition voices before committing
 # ---------------------------------------------------------------------------
 
@@ -2687,6 +2823,75 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not open tkinter dialogs; require -t/-T explicitly",
     )
     f.set_defaults(func=cmd_fish)
+
+    # --- neutts (NeuTTS Air, local on-device GGUF) ---
+    n = sub.add_parser(
+        "neutts",
+        help="NeuTTS Air local on-device TTS (Q4 GGUF via llama-cpp-python; voice clone)",
+    )
+    n.add_argument(
+        "--text",
+        "-t",
+        default=None,
+        help='Text to synthesize (use - for stdin). Omit with only -o to open a text dialog.',
+    )
+    n.add_argument(
+        "--text-file", "-T", "-i", "--input", "--file", default=None,
+        help="Read text from file (skips text dialog)",
+    )
+    n.add_argument("--output", "-o", default="out_neutts.wav", help="Output audio path (WAV)")
+    n.add_argument(
+        "--ref",
+        default=None,
+        help="Reference audio WAV for cloning (3-15s, mono, 16-44kHz)",
+    )
+    n.add_argument(
+        "--pick-ref",
+        action="store_true",
+        help="Open a file picker to choose the reference audio",
+    )
+    n.add_argument(
+        "--ref-text",
+        default=None,
+        help="Verbatim transcript of the reference audio (or a .txt file path)",
+    )
+    n.add_argument(
+        "--backbone",
+        default="neuphonic/neutts-air-q4-gguf",
+        help="HF repo of the GGUF backbone (also: neutts-air-q8-gguf, neutts-nano-*-q4/q8-gguf)",
+    )
+    n.add_argument(
+        "--codec",
+        default=_NEUTTS_DEFAULT_CODEC,
+        help=(
+            "HF repo of the audio codec (default neuphonic/neucodec, a torch codec "
+            "that can ENCODE references for cloning). The neuphonic/neucodec-onnx-decoder* "
+            "variants are decode-only and CANNOT be used with --ref cloning."
+        ),
+    )
+    n.add_argument(
+        "--device",
+        default="cpu",
+        help="Inference device (cpu, cuda, mps)",
+    )
+    n.add_argument(
+        "--generate-tags",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Use an LLM to generate audio tags before TTS. Requires AUDIO_TAGS_LLM_PROMPT.md",
+    )
+    n.add_argument(
+        "--tags-llm-provider",
+        default=None,
+        choices=["mistral", "kimi", "kilocode", "openclaw", "custom"],
+        help="LLM provider for --generate-tags (default: TAGS_LLM_PROVIDER env or mistral)",
+    )
+    n.add_argument(
+        "--no-gui",
+        action="store_true",
+        help="Do not open tkinter dialogs; require -t/-T and --ref explicitly",
+    )
+    n.set_defaults(func=cmd_neutts)
 
     # --- voice-sample ---
     vs = sub.add_parser(

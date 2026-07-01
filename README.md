@@ -1,6 +1,6 @@
 # TTS CLI
 
-Unified command-line interface for **Mistral Voxtral** (API), **ElevenLabs** (API), **Google Gemini** (API), **Fish Audio** (API), and **Hugging Face Gradio Spaces** (OmniVoice, VoxCPM, or any Space you can call with `gradio_client`).
+Unified command-line interface for **Mistral Voxtral** (API), **ElevenLabs** (API), **Google Gemini** (API), **Fish Audio** (API), **NeuTTS Air** (local on-device), and **Hugging Face Gradio Spaces** (OmniVoice, VoxCPM, or any Space you can call with `gradio_client`).
 
 ---
 
@@ -64,6 +64,7 @@ Optional: create a `.env` file next to `tts_cli.py`. `python-dotenv` loads it au
 | `elevenlabs-voices`       | List ElevenLabs voices (`voice_id` values)                                                                        |
 | `elevenlabs-voice-create` | Create an ElevenLabs voice from sample audio(s)                                                                   |
 | `fish`                     | [Fish Audio API](https://fish.audio) TTS (`s2.1-pro-free`, 83 languages; voice optional)                          |
+| `neutts`                   | [NeuTTS Air](https://github.com/neuphonic/neutts) local on-device TTS (Q4 GGUF; voice clone from `--ref`)         |
 | `voice-sample`            | Preview / audition a voice from Mistral or ElevenLabs before using it for TTS                                     |
 | `omnivoice`               | OmniVoice Gradio Space (`/_clone_fn`)                                                                             |
 | `voxcpm`                  | [openbmb/VoxCPM-Demo](https://huggingface.co/spaces/openbmb/VoxCPM-Demo) (`/generate`)                            |
@@ -372,6 +373,65 @@ synthesize_to_file(
     # reference_id="ca3007f96ae7499ab87d27ea3599956a",  # optional voice id
 )
 ```
+
+---
+
+## NeuTTS Air (local, on-device)
+
+[NeuTTS Air](https://github.com/neuphonic/neutts) by Neuphonic is an open-source (Apache 2.0), on-device TTS speech-language model with **instant voice cloning**. Unlike the API providers above, it runs **locally** — no API key, fully offline after the first model download. It uses a Q4 GGUF quantized backbone (`neuphonic/neutts-air-q4-gguf`, ~527 MB) via `llama-cpp-python`, so it runs in real time on CPU.
+
+NeuTTS is **voice-cloning only**: there is no default voice. You must supply a reference clip **and its verbatim transcript** (the "prompt"), exactly like the `omnivoice`/`voxcpm` providers. Reference clips should be mono, 16–44 kHz, 3–15 seconds, clean.
+
+**One-time setup** (these are heavy deps, so they're an optional extra — not in `requirements.txt`):
+
+```bash
+# 1. Python package — [all] pulls both llama-cpp-python (GGUF backbone)
+#    AND onnxruntime (ONNX codec decoder). Both are needed for the default config.
+pip install "neutts[all]"
+
+# 2. espeak-ng phonemizer (system dependency)
+#    macOS:   brew install espeak
+#    Linux:   sudo apt install espeak-ng
+#    Windows: choco install espeak-ng
+#             (or download the .msi from the espeak-ng GitHub releases)
+#    On Windows, ensure the espeak-ng install dir is on your PATH.
+```
+
+The model weights download automatically from Hugging Face on first run (your `HF_TOKEN` is used if present). No API key is required.
+
+```bash
+# Clone a voice: reference WAV + its transcript -> synthesise new text
+python tts_cli.py neutts \
+  -t "This is a completely different sentence in the cloned voice." \
+  --ref dave.wav \
+  --ref-text "My name is Dave, and um, I'm from London" \
+  -o out_neutts.wav
+```
+
+| Flag           | Default                          | Notes                                                                       |
+| -------------- | -------------------------------- | --------------------------------------------------------------------------- |
+| `--backbone`   | `neuphonic/neutts-air-q4-gguf`   | HF repo of the GGUF backbone (also `…-q8-gguf`, `neutts-nano-*-q4/q8-gguf`) |
+| `--codec`      | `neuphonic/neucodec`             | HF repo of the audio codec. Must support **encode** for cloning. The `neuphonic/neucodec-onnx-decoder*` variants are decode-only and **cannot** be used with `--ref` cloning. |
+| `--device`     | `cpu`                            | `cpu` \| `cuda` \| `mps`                                                    |
+| `--ref`        | *(required)*                     | Reference WAV for cloning (3–15s, mono, 16–44kHz)                           |
+| `--ref-text`   | *(required)*                     | Verbatim transcript of the reference audio (or a `.txt` file path)          |
+| `--pick-ref`   | off                              | Open a tkinter file picker for `--ref`                                      |
+
+**As a library:**
+
+```python
+from ivs_tts import synthesize_to_file, TTSProvider
+
+synthesize_to_file(
+    text="This is a completely different sentence in the cloned voice.",
+    output=Path("out_neutts.wav"),
+    provider=TTSProvider.neutts,
+    ref="dave.wav",
+    ref_text="My name is Dave, and um, I'm from London",
+)
+```
+
+> **Note:** the first run downloads ~0.5 GB+ of weights and needs `espeak-ng` + torch installed, so NeuTTS is not smoke-tested by this repo — install the extra and run the example above to verify on your machine.
 
 ---
 

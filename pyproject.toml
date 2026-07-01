@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ivs-tts"
 version = "0.1.0"
-description = "Programmatic TTS for Mistral, ElevenLabs, Google Gemini, Fish Audio, and Hugging Face Gradio Spaces"
+description = "Programmatic TTS for Mistral, ElevenLabs, Google Gemini, Fish Audio, NeuTTS (local), and Hugging Face Gradio Spaces"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 gui = ["pygame>=2.5.0"]
+neutts = ["neutts[all]>=1.2.0"]
 
 [project.scripts]
 tts = "tts_cli:main"

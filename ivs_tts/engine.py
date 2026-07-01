@@ -16,6 +16,7 @@ class TTSProvider(str, Enum):
     gemini = "gemini"
     gemini_multi = "gemini-multi"
     fish = "fish"
+    neutts = "neutts"
     omnivoice = "omnivoice"
     voxcpm = "voxcpm"
     space = "space"
@@ -140,6 +141,30 @@ def synthesize_to_file(
             no_gui=no_gui,
         )
         tts_cli.cmd_fish(ns)
+        return output
+
+    if provider == TTSProvider.neutts:
+        ref = options.get("ref")
+        if not ref:
+            raise RuntimeError("neutts requires ref (reference audio path)")
+        ref_text = options.get("ref_text")
+        if not ref_text:
+            raise RuntimeError("neutts requires ref_text (transcript of reference audio)")
+        ns = _ns(
+            text=text,
+            text_file=None,
+            output=str(output),
+            ref=ref,
+            pick_ref=False,
+            ref_text=ref_text,
+            backbone=options.get("backbone", "neuphonic/neutts-air-q4-gguf"),
+            codec=options.get("codec", "neuphonic/neucodec"),
+            device=options.get("device", "cpu"),
+            generate_tags=options.get("generate_tags", False),
+            tags_llm_provider=options.get("tags_llm_provider"),
+            no_gui=no_gui,
+        )
+        tts_cli.cmd_neutts(ns)
         return output
 
     if provider == TTSProvider.omnivoice:
