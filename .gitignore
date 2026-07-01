@@ -1,0 +1,14 @@
+*.txt
+*.egg-info/
+__pycache__/
+*.pyc
+.env
+out_*.mp3
+out_*.wav
+*.mp3
+*.wav
+!requirements.txt
+.venv
+venv
+*.venv*
+.venv*

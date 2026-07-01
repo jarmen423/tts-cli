@@ -1,0 +1,8 @@
+mistralai>=1.5.0
+elevenlabs>=1.50.0
+gradio_client>=1.7.0
+google-genai>=1.0.0
+python-dotenv>=1.0.0
+numpy>=1.24.0
+# Optional: enables in-picker voice sample playback (no external player window)
+# pygame>=2.5.0
